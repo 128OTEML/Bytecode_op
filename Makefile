@@ -24,8 +24,8 @@ LIB_SRCS := $(shell find src/main/java -name '*.java')
 # 测试/示例源（默认包，可选）
 TEST_SRCS := $(wildcard Test.java)
 
-# 四端 native 源：Windows 端用 VEH+DR7；common 为 JNI 桥
-WIN_SRCS := native/common/jni_op.c native/windows/hw_bp_win.c native/windows/hw_bp_win.S
+# 四端 native 源：Windows 端用 VEH+DR7；common 为 JNI 桥 + 共享日志
+WIN_SRCS := native/common/jni_op.c native/common/hw_bp_log.c native/windows/hw_bp_win.c native/windows/hw_bp_win.S
 
 .PHONY: all native jar run clean
 

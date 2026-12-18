@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <mach/mach.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 /* ---------------- macOS 原生实现 ----------------
  *
@@ -36,23 +38,6 @@ typedef struct {
 
 static __thread HWBP_Ctx* t_ctx = NULL;
 static __thread int       t_in_handler = 0;
-static HWBP_LogFn         g_log = NULL;
-
-static void logf_(int level, const char* fmt, ...) {
-    if (!g_log) return;
-    char buf[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    g_log(level, buf);
-}
-
-static void hwbp_set_logger(HWBP_LogFn fn) { g_log = fn; }
-
-static void* page_align_down(void* p, size_t ps) {
-    return (void*)((uintptr_t)p & ~(uintptr_t)(ps - 1));
-}
 
 static unsigned long self_tid(void) {
     uint64_t tid = 0;
@@ -78,6 +63,7 @@ static unsigned long long uc_rsp(const void* uc) {
 }
 
 static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
+    (void)sig;
     if (t_in_handler) return;
     HWBP_Ctx* c = t_ctx;
     if (!c || !c->target) return;
@@ -96,10 +82,10 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
     c->last_value_seen   = c->target ? *(volatile unsigned char*)c->target : 0;
     __sync_add_and_fetch(&c->write_hits, 1);
 
-    logf_(0, "macos fault on target page: addr=0x%llx rip=0x%llx tid=%lu",
-          (unsigned long long)fault,
-          (unsigned long long)c->last_writer_rip,
-          c->last_writer_tid);
+    hwbp_logf(0, "macos fault on target page: addr=0x%llx rip=0x%llx tid=%lu",
+              (unsigned long long)fault,
+              (unsigned long long)c->last_writer_rip,
+              c->last_writer_tid);
 
     if (c->lock_enable && c->last_value_seen != c->expected) {
         __sync_add_and_fetch(&c->revert_hits, 1);
@@ -108,7 +94,7 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
         *(volatile unsigned char*)c->target = c->expected;
         if (c->page_base && c->page_size)
             mprotect(c->page_base, c->page_size, PROT_READ);
-        logf_(1, "value reverted to expected=0x%02x", c->expected);
+        hwbp_logf(1, "value reverted to expected=0x%02x", c->expected);
     }
 
     if (c->page_base && c->page_size)
@@ -157,7 +143,7 @@ BOOL hwbp_arm_current_thread(void* h, void* addr, uint64_t len) {
     c->target = addr;
     c->target_len = (size_t)len;
     c->page_size = (size_t)sysconf(_SC_PAGESIZE);
-    c->page_base = page_align_down(addr, c->page_size);
+    c->page_base = (void*)((uintptr_t)addr & ~(uintptr_t)(c->page_size - 1));
 
     if (c->page_base && c->page_size)
         mprotect(c->page_base, c->page_size, PROT_READ);
@@ -166,8 +152,8 @@ BOOL hwbp_arm_current_thread(void* h, void* addr, uint64_t len) {
     t_ctx = c;
     c->armed = 1;
 
-    logf_(0, "armed on tid=%lu addr=%p len=%zu page=%p",
-          self_tid(), addr, len, c->page_base);
+    hwbp_logf(0, "armed on tid=%lu addr=%p len=%zu page=%p",
+              self_tid(), addr, len, c->page_base);
     return TRUE;
 }
 

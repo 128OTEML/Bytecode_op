@@ -40,6 +40,9 @@ typedef struct {
 typedef void (*HWBP_LogFn)(int level, const char* msg);
 void hwbp_set_logger(HWBP_LogFn fn);
 
+/* 可变参数日志，供各平台后端调用 */
+void hwbp_logf(int level, const char* fmt, ...);
+
 /* ---- 句柄式 API ---- */
 void* hwbp_create(void);
 void  hwbp_destroy(void* h);

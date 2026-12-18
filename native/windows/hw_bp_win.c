@@ -29,19 +29,6 @@ typedef struct {
 static __thread HWBP_Ctx* t_ctx = NULL;
 static __thread int       t_in_veh = 0;
 
-static HWBP_LogFn g_log = NULL;
-void hwbp_set_logger(HWBP_LogFn fn) { g_log = fn; }
-
-static void logf_(int level, const char* fmt, ...) {
-    if (!g_log) return;
-    char buf[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    g_log(level, buf);
-}
-
 #define DR7_EXPECTED   ((1ULL << 0) | (1ULL << 16))
 #define DR7_KEY_MASK   ((1ULL << 0) | (3ULL << 16))
 #define DR7_KEY_VALUE  ((1ULL << 0) | (1ULL << 16))
@@ -76,10 +63,10 @@ LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep) {
             uint64_t regs[4] = {0,0,0,0};
             hwbp_get_regs_from_ctx(ctx, regs);
             if (regs[0] != (uint64_t)ctx->Rip)
-                logf_(2, "asm/c mismatch: asm=0x%llx c=0x%llx",
+                hwbp_logf(2, "asm/c mismatch: asm=0x%llx c=0x%llx",
                       (unsigned long long)regs[0], (unsigned long long)ctx->Rip);
             else
-                logf_(0, "asm stub verified: Rip=0x%llx",
+                hwbp_logf(0, "asm stub verified: Rip=0x%llx",
                       (unsigned long long)regs[0]);
         }
     }
@@ -89,7 +76,7 @@ LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep) {
         c->last_value_seen = now;
         if (c->lock_enable && now != c->expected) {
             InterlockedIncrement(&c->revert_hits);
-            logf_(1, "value mismatch: now=0x%02x expected=0x%02x rip=0x%llx tid=%lu",
+            hwbp_logf(1, "value mismatch: now=0x%02x expected=0x%02x rip=0x%llx tid=%lu",
                   now, c->expected,
                   (unsigned long long)c->last_writer_rip,
                   (unsigned long)c->last_writer_tid);
@@ -138,7 +125,7 @@ BOOL hwbp_arm_current_thread(void* h, void* addr, uint64_t len) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
     if (!GetThreadContext(GetCurrentThread(), &ctx)) {
-        logf_(2, "GetThreadContext fail: %lu", GetLastError());
+        hwbp_logf(2, "GetThreadContext fail: %lu", GetLastError());
         return FALSE;
     }
     ctx.Dr0 = (DWORD64)(ULONG_PTR)addr;
@@ -146,11 +133,11 @@ BOOL hwbp_arm_current_thread(void* h, void* addr, uint64_t len) {
     ctx.Dr7 = DR7_EXPECTED;
     ctx.Dr6 = 0;
     if (!SetThreadContext(GetCurrentThread(), &ctx)) {
-        logf_(2, "SetThreadContext fail: %lu", GetLastError());
+        hwbp_logf(2, "SetThreadContext fail: %lu", GetLastError());
         return FALSE;
     }
     c->armed = 1;
-    logf_(0, "armed on tid=%lu addr=%p dr7=0x%llx",
+    hwbp_logf(0, "armed on tid=%lu addr=%p dr7=0x%llx",
           (unsigned long)GetCurrentThreadId(), addr,
           (unsigned long long)ctx.Dr7);
     return TRUE;

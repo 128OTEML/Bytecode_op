@@ -188,7 +188,7 @@ jobs:
             --sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot" \
             -O2 -fPIC -I native/common -I native/android \
             -o build/native/aarch64/libjni_op.so \
-            native/common/jni_op.c native/android/hw_bp_posix.c -shared
+            native/common/jni_op.c native/common/hw_bp_log.c native/android/hw_bp_posix.c -shared
 
       - name: Build Java classes
         run: |

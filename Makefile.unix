@@ -32,8 +32,8 @@ CFLAGS := -O2 -Wall -Wextra -fPIC \
 NATIVE_DIR := build/native/$(ARCH_DIR)
 TARGET_JAR := build/libs/hwbp-library-1.0.0.jar
 
-# 各平台原生实现 + 共享 JNI 桥
-LIB_SRCS := native/common/jni_op.c $(PLAT_SRC)
+# 各平台原生实现 + 共享 JNI 桥 + 共享日志
+LIB_SRCS := native/common/jni_op.c native/common/hw_bp_log.c $(PLAT_SRC)
 
 .PHONY: all native jar clean
 
