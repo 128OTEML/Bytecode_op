@@ -1,9 +1,11 @@
 name: CI - Cross-Platform Build (Win / Linux / macOS / Android)
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
-    branches: [ main ]
-  pull_request:
     branches: [ main ]
   workflow_dispatch:
 

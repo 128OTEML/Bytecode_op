@@ -83,25 +83,34 @@ static unsigned long long uc_rsp(const void* uc) {
 #endif
 }
 
+static void chain_to_old_handler(int sig) {
+    if (!handlers_installed) return;
+    if (sig == SIGSEGV) sigaction(SIGSEGV, &old_sa_segv, NULL);
+    else                sigaction(SIGBUS,  &old_sa_bus,  NULL);
+    raise(sig);
+    sigaction(sig, &our_sa, NULL);
+}
+
 static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
     (void)sig;
-    if (t_in_handler) return;
+    if (t_in_handler) {
+        /* 信号处理器内部再次触发，避免递归，交给旧处理器 */
+        chain_to_old_handler(sig);
+        return;
+    }
     HWBP_Ctx* c = t_ctx;
-    if (!c || !c->target) return;
+    if (!c || !c->target) {
+        /* 尚未 arm 或无目标：交给 JVM 等旧处理器 */
+        chain_to_old_handler(sig);
+        return;
+    }
 
     uintptr_t fault = (uintptr_t)si->si_addr;
     uintptr_t start = (uintptr_t)c->target;
     uintptr_t end   = start + c->target_len;
     if (fault < start || fault >= end) {
-        /* 不是我们监控的页：恢复旧处理器并重新发信号，交给 JVM 等旧处理器 */
-        if (handlers_installed) {
-            if (sig == SIGSEGV) sigaction(SIGSEGV, &old_sa_segv, NULL);
-            else                sigaction(SIGBUS,  &old_sa_bus,  NULL);
-            raise(sig);
-            /* 旧处理器若返回，重新安装我们的处理器 */
-            sigaction(sig, &our_sa, NULL);
-        }
-        t_in_handler = 0;
+        /* 不是我们监控的页：交给 JVM 等旧处理器 */
+        chain_to_old_handler(sig);
         return;
     }
 
