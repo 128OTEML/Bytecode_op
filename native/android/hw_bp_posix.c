@@ -80,23 +80,37 @@ static unsigned long long uc_rsp(const void* uc) {
 #endif
 }
 
-static void chain_to_old_handler(int sig) {
+/* 把非本库的信号链式转给 JVM（或之前）的旧处理器。
+ * 直接调用旧处理器函数指针，避免 sigaction+raise 的阻塞问题：
+ * raise() 在信号处理器内部会被屏蔽，导致旧处理器永远得不到执行。 */
+static void chain_to_old_handler(int sig, siginfo_t* si, void* uc) {
     if (!handlers_installed) return;
-    if (sig == SIGSEGV) sigaction(SIGSEGV, &old_sa_segv, NULL);
-    else                sigaction(SIGBUS,  &old_sa_bus,  NULL);
-    raise(sig);
-    sigaction(sig, &our_sa, NULL);
+    if (sig == SIGSEGV) {
+        if (old_sa_segv.sa_flags & SA_SIGINFO && old_sa_segv.sa_sigaction)
+            old_sa_segv.sa_sigaction(sig, si, uc);
+        else if (old_sa_segv.sa_handler &&
+                 old_sa_segv.sa_handler != (void (*)(int))SIG_DFL &&
+                 old_sa_segv.sa_handler != (void (*)(int))SIG_IGN)
+            old_sa_segv.sa_handler(sig);
+    } else if (sig == SIGBUS) {
+        if (old_sa_bus.sa_flags & SA_SIGINFO && old_sa_bus.sa_sigaction)
+            old_sa_bus.sa_sigaction(sig, si, uc);
+        else if (old_sa_bus.sa_handler &&
+                 old_sa_bus.sa_handler != (void (*)(int))SIG_DFL &&
+                 old_sa_bus.sa_handler != (void (*)(int))SIG_IGN)
+            old_sa_bus.sa_handler(sig);
+    }
 }
 
 static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
     (void)sig;
     if (t_in_handler) {
-        chain_to_old_handler(sig);
+        chain_to_old_handler(sig, si, uc);
         return;
     }
     HWBP_Ctx* c = t_ctx;
     if (!c || !c->target) {
-        chain_to_old_handler(sig);
+        chain_to_old_handler(sig, si, uc);
         return;
     }
 
@@ -104,7 +118,7 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
     uintptr_t start = (uintptr_t)c->target;
     uintptr_t end   = start + c->target_len;
     if (fault < start || fault >= end) {
-        chain_to_old_handler(sig);
+        chain_to_old_handler(sig, si, uc);
         return;
     }
 
