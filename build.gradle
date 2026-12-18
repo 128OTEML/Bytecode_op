@@ -1,0 +1,28 @@
+plugins { id 'java-library' }
+
+group = 'com.hwbp'
+version = '1.0.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+// 把编译好的 native 库打进 jar。
+// 本地开发时，可先在各平台运行 make / make -f Makefile.unix 生成 build/native/<arch>/xxx，
+// 或者把四端预编译库放入 src/main/resources/native/<arch>/，即得到 fat jar。
+processResources {
+    from('build/native') { into 'native' }
+    def resNative = file('src/main/resources/native')
+    if (resNative.exists()) {
+        from(resNative) { into 'native' }
+    }
+}
+
+jar {
+    archiveFileName = 'hwbp-library-1.0.0.jar'
+    manifest {
+        attributes('Implementation-Title': 'hwbp-library',
+                   'Implementation-Version': project.version)
+    }
+}

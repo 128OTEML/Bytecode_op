@@ -1,0 +1,279 @@
+name: CI - Cross-Platform Build (Win / Linux / macOS / Android)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  JAVA_VERSION: '25'
+
+jobs:
+  # Windows
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (clang + make)
+        uses: msys2/setup-msys2@v2
+        with:
+          install: >-
+            base-devel
+            mingw-w64-x86_64-clang
+            mingw-w64-x86_64-make
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Build native (Windows)
+        shell: msys2 {0}
+        run: |
+          export JAVA_HOME_WIN=$(cygpath -m "$JAVA_HOME")
+          mkdir -p build/native/x86_64
+          clang -O2 -Wall -Wextra \
+            -I"${JAVA_HOME_WIN}/include" \
+            -I"${JAVA_HOME_WIN}/include/win32" \
+            -Inative/common -Inative/windows \
+            -o build/native/x86_64/jni_op.dll \
+            native/common/jni_op.c native/windows/hw_bp_win.c native/windows/hw_bp_win.S \
+            -shared
+
+      - name: Build Java classes
+        shell: msys2 {0}
+        run: |
+          export JAVA_HOME_WIN=$(cygpath -m "$JAVA_HOME")
+          mkdir -p build/classes/native/x86_64
+          "$JAVA_HOME_WIN/bin/javac" -encoding UTF-8 -d build/classes \
+            src/main/java/com/hwbp/NativeLoader.java \
+            src/main/java/com/hwbp/HwbpLibrary.java \
+            src/main/java/com/hwbp/jni/HwbpNative.java \
+            Test.java
+          cp build/native/x86_64/jni_op.dll build/classes/native/x86_64/
+
+      - name: Create platform jar (Windows)
+        shell: msys2 {0}
+        run: |
+          export JAVA_HOME_WIN=$(cygpath -m "$JAVA_HOME")
+          mkdir -p build/libs
+          "$JAVA_HOME_WIN/bin/jar" cf build/libs/hwbp-library-windows-x86_64.jar \
+            -C build/classes . -C build/native .
+
+      - name: Run smoke test (Windows)
+        shell: msys2 {0}
+        run: |
+          export JAVA_HOME_WIN=$(cygpath -m "$JAVA_HOME")
+          "$JAVA_HOME_WIN/bin/java" --enable-native-access=ALL-UNNAMED -cp build/classes Test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwbp-windows-x86_64
+          path: build/libs/hwbp-library-windows-x86_64.jar
+          retention-days: 7
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y clang make
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Build native (Linux)
+        run: make -f Makefile.unix native
+
+      - name: Build Java classes
+        run: |
+          mkdir -p build/classes/native/x86_64
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
+            src/main/java/com/hwbp/NativeLoader.java \
+            src/main/java/com/hwbp/HwbpLibrary.java \
+            src/main/java/com/hwbp/jni/HwbpNative.java \
+            Test.java
+          cp build/native/x86_64/libjni_op.so build/classes/native/x86_64/
+
+      - name: Create platform jar (Linux)
+        run: |
+          mkdir -p build/libs
+          "$JAVA_HOME/bin/jar" cf build/libs/hwbp-library-linux-x86_64.jar \
+            -C build/classes . -C build/native .
+
+      - name: Run smoke test (Linux)
+        run: |
+          "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED -cp build/classes Test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwbp-linux-x86_64
+          path: build/libs/hwbp-library-linux-x86_64.jar
+          retention-days: 7
+
+  # macOS
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Build native (macOS)
+        run: make -f Makefile.unix native
+
+      - name: Build Java classes
+        run: |
+          mkdir -p build/classes/native/x86_64
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
+            src/main/java/com/hwbp/NativeLoader.java \
+            src/main/java/com/hwbp/HwbpLibrary.java \
+            src/main/java/com/hwbp/jni/HwbpNative.java \
+            Test.java
+          cp build/native/x86_64/libjni_op.dylib build/classes/native/x86_64/
+
+      - name: Create platform jar (macOS)
+        run: |
+          mkdir -p build/libs
+          "$JAVA_HOME/bin/jar" cf build/libs/hwbp-library-macos-x86_64.jar \
+            -C build/classes . -C build/native .
+
+      - name: Run smoke test (macOS)
+        run: |
+          "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED -cp build/classes Test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwbp-macos-x86_64
+          path: build/libs/hwbp-library-macos-x86_64.jar
+          retention-days: 7
+
+  # Android
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Install Android NDK
+        run: |
+          mkdir -p $HOME/android-ndk
+          cd $HOME/android-ndk
+          wget -q https://dl.google.com/android/repository/android-ndk-r27b-linux.zip
+          unzip -q android-ndk-r27b-linux.zip
+          echo "ANDROID_NDK_HOME=$HOME/android-ndk/android-ndk-r27b" >> $GITHUB_ENV
+
+      - name: Build native (Android)
+        run: |
+          mkdir -p build/native/aarch64
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
+            -target aarch64-linux-android21 \
+            --sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot" \
+            -O2 -fPIC -I native/common -I native/android \
+            -o build/native/aarch64/libjni_op.so \
+            native/common/jni_op.c native/android/hw_bp_posix.c -shared
+
+      - name: Build Java classes
+        run: |
+          mkdir -p build/classes/native/aarch64
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
+            src/main/java/com/hwbp/NativeLoader.java \
+            src/main/java/com/hwbp/HwbpLibrary.java \
+            src/main/java/com/hwbp/jni/HwbpNative.java \
+            Test.java
+          cp build/native/aarch64/libjni_op.so build/classes/native/aarch64/
+
+      - name: Create platform jar (Android)
+        run: |
+          mkdir -p build/libs
+          "$JAVA_HOME/bin/jar" cf build/libs/hwbp-library-android-aarch64.jar \
+            -C build/classes . -C build/native .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwbp-android-aarch64
+          path: build/libs/hwbp-library-android-aarch64.jar
+          retention-days: 7
+
+  # Fat Jar
+  fat-jar:
+    needs: [build-windows, build-linux, build-macos, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Extract native libs into staging dirs
+        run: |
+          mkdir -p native-staging/x86_64 native-staging/aarch64
+          # Windows
+          unzip -o -j artifacts/hwbp-library-windows-x86_64.jar \
+            "native/x86_64/jni_op.dll" -d native-staging/x86_64/
+          # Linux
+          unzip -o -j artifacts/hwbp-library-linux-x86_64.jar \
+            "native/x86_64/libjni_op.so" -d native-staging/x86_64/
+          # macOS
+          unzip -o -j artifacts/hwbp-library-macos-x86_64.jar \
+            "native/x86_64/libjni_op.dylib" -d native-staging/x86_64/
+          # Android
+          unzip -o -j artifacts/hwbp-library-android-aarch64.jar \
+            "native/aarch64/libjni_op.so" -d native-staging/aarch64/
+          echo "--- staging tree ---"
+          find native-staging -type f | sort
+
+      - name: Build Java classes
+        run: |
+          mkdir -p build/classes/native/x86_64 build/classes/native/aarch64
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
+            src/main/java/com/hwbp/NativeLoader.java \
+            src/main/java/com/hwbp/HwbpLibrary.java \
+            src/main/java/com/hwbp/jni/HwbpNative.java \
+            Test.java
+          cp native-staging/x86_64/* build/classes/native/x86_64/
+          cp native-staging/aarch64/* build/classes/native/aarch64/
+
+      - name: Create fat jar (all platforms)
+        run: |
+          mkdir -p build/libs
+          "$JAVA_HOME/bin/jar" cf build/libs/hwbp-library-1.0.0-fat.jar \
+            -C build/classes . -C build/classes/native .
+          echo "--- fat jar contents ---"
+          unzip -l build/libs/hwbp-library-1.0.0-fat.jar | grep native
+
+      - name: Run smoke test on fat jar (Linux .so)
+        run: |
+          "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED -cp build/libs/hwbp-library-1.0.0-fat.jar Test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwbp-fat-jar
+          path: build/libs/hwbp-library-1.0.0-fat.jar
+          retention-days: 30

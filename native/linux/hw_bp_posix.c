@@ -1,0 +1,235 @@
+#include "hw_bp.h"
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
+#include <unistd.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <sys/syscall.h>
+
+/* ---------------- Linux 原生实现 ----------------
+ *
+ * x86 的 DR7 调试寄存器只能在特权级 0 访问，用户态不能直接读写。
+ * Windows 靠 SetThreadContext / VEH 由内核代管；Linux 用户态没有
+ * 等价的硬件断点 API。此处采用 mprotect 页保护 + SIGSEGV/SIGBUS
+ * 信号处理器实现等价语义（参考 frida-gum GumMemoryAccessMonitor）：
+ *   - 目标内存按页保护，arm 时置只读并安装信号处理器，捕获对
+ *     目标页的访问并记录命中/回滚。
+ *   - read/write 由 native 侧统一管理，Java 不碰 Unsafe。
+ */
+
+typedef struct {
+    volatile long           write_hits;
+    volatile long           revert_hits;
+    volatile unsigned long long last_writer_rip;
+    volatile unsigned long long last_next_rip;
+    volatile unsigned long long last_writer_rsp;
+    volatile unsigned long  last_writer_tid;
+    volatile unsigned char  last_value_seen;
+    volatile unsigned char  expected;
+    volatile unsigned char  lock_enable;
+    volatile unsigned char  armed;
+
+    void*           target;
+    size_t          target_len;
+    void*           page_base;
+    size_t          page_size;
+} HWBP_Ctx;
+
+static __thread HWBP_Ctx* t_ctx = NULL;
+static __thread int       t_in_handler = 0;
+static HWBP_LogFn         g_log = NULL;
+
+static void logf_(int level, const char* fmt, ...) {
+    if (!g_log) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    g_log(level, buf);
+}
+
+static void hwbp_set_logger(HWBP_LogFn fn) { g_log = fn; }
+
+static void* page_align_down(void* p, size_t ps) {
+    return (void*)((uintptr_t)p & ~(uintptr_t)(ps - 1));
+}
+
+static unsigned long self_tid(void) {
+    /* Linux: gettid() 返回内核线程 ID，更准确 */
+    return (unsigned long)syscall(__NR_gettid);
+}
+
+static unsigned long long uc_rip(const void* uc) {
+    const ucontext_t* ctx = (const ucontext_t*)uc;
+#if defined(__x86_64__)
+    return ctx->uc_mcontext.gregs[REG_RIP];
+#elif defined(__aarch64__)
+    return ctx->uc_mcontext.pc;
+#else
+    return 0;
+#endif
+}
+static unsigned long long uc_rsp(const void* uc) {
+    const ucontext_t* ctx = (const ucontext_t*)uc;
+#if defined(__x86_64__)
+    return ctx->uc_mcontext.gregs[REG_RSP];
+#elif defined(__aarch64__)
+    return ctx->uc_mcontext.sp;
+#else
+    return 0;
+#endif
+}
+
+static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
+    if (t_in_handler) return;
+    HWBP_Ctx* c = t_ctx;
+    if (!c || !c->target) return;
+
+    uintptr_t fault = (uintptr_t)si->si_addr;
+    uintptr_t start = (uintptr_t)c->target;
+    uintptr_t end   = start + c->target_len;
+    if (fault < start || fault >= end) return; /* 不是我们的页，交给旧处理器 */
+
+    t_in_handler = 1;
+
+    c->last_writer_rip   = uc_rip(uc);
+    c->last_writer_rsp   = uc_rsp(uc);
+    c->last_writer_tid   = self_tid();
+    c->last_next_rip     = c->last_writer_rip; /* 无单步信息，近似 */
+    c->last_value_seen   = c->target ? *(volatile unsigned char*)c->target : 0;
+    __sync_add_and_fetch(&c->write_hits, 1);
+
+    logf_(0, "linux fault on target page: addr=0x%llx rip=0x%llx tid=%lu",
+          (unsigned long long)fault,
+          (unsigned long long)c->last_writer_rip,
+          c->last_writer_tid);
+
+    if (c->lock_enable && c->last_value_seen != c->expected) {
+        __sync_add_and_fetch(&c->revert_hits, 1);
+        if (c->page_base && c->page_size)
+            mprotect(c->page_base, c->page_size, PROT_READ | PROT_WRITE);
+        *(volatile unsigned char*)c->target = c->expected;
+        if (c->page_base && c->page_size)
+            mprotect(c->page_base, c->page_size, PROT_READ);
+        logf_(1, "value reverted to expected=0x%02x", c->expected);
+    }
+
+    if (c->page_base && c->page_size)
+        mprotect(c->page_base, c->page_size, PROT_READ | PROT_WRITE);
+
+    t_in_handler = 0;
+}
+
+static void install_fault_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sig_fault_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS,  &sa, NULL);
+}
+
+static void remove_fault_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_DFL;
+    sa.sa_flags = 0;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS,  &sa, NULL);
+}
+
+/* ---------------- 生命周期 ---------------- */
+void* hwbp_create(void) {
+    return calloc(1, sizeof(HWBP_Ctx));
+}
+void hwbp_destroy(void* h) {
+    if (!h) return;
+    HWBP_Ctx* c = (HWBP_Ctx*)h;
+    free(c);
+}
+
+PVOID hwbp_install_veh(void* h) { (void)h; return NULL; }
+BOOL  hwbp_remove_veh(void* h, PVOID v) { (void)h;(void)v; return FALSE; }
+
+BOOL hwbp_arm_current_thread(void* h, void* addr, uint64_t len) {
+    HWBP_Ctx* c = (HWBP_Ctx*)h;
+    if (!c || !addr || len == 0) return FALSE;
+
+    c->target = addr;
+    c->target_len = (size_t)len;
+    c->page_size = (size_t)sysconf(_SC_PAGESIZE);
+    c->page_base = page_align_down(addr, c->page_size);
+
+    if (c->page_base && c->page_size)
+        mprotect(c->page_base, c->page_size, PROT_READ);
+
+    install_fault_handler();
+    t_ctx = c;
+    c->armed = 1;
+
+    logf_(0, "armed on tid=%lu addr=%p len=%zu page=%p",
+          self_tid(), addr, len, c->page_base);
+    return TRUE;
+}
+
+BOOL hwbp_disarm_current_thread(void* h) {
+    HWBP_Ctx* c = (HWBP_Ctx*)h;
+    if (!c) return FALSE;
+    if (c->page_base && c->page_size)
+        mprotect(c->page_base, c->page_size, PROT_READ | PROT_WRITE);
+    remove_fault_handler();
+    if (t_ctx == c) t_ctx = NULL;
+    c->armed = 0;
+    return TRUE;
+}
+
+void hwbp_set_expected(void* h, uint8_t expected, int enable_lock) {
+    HWBP_Ctx* c = (HWBP_Ctx*)h;
+    if (!c) return;
+    c->expected    = expected;
+    c->lock_enable = enable_lock ? 1 : 0;
+}
+
+void hwbp_get_state(void* h, HWBP_State* out) {
+    if (!h || !out) return;
+    HWBP_Ctx* c = (HWBP_Ctx*)h;
+    out->write_hits       = c->write_hits;
+    out->revert_hits      = c->revert_hits;
+    out->last_writer_rip  = c->last_writer_rip;
+    out->last_next_rip    = c->last_next_rip;
+    out->last_writer_rsp  = c->last_writer_rsp;
+    out->last_writer_tid  = c->last_writer_tid;
+    out->last_dr6         = 0;
+    out->last_value_seen  = c->last_value_seen;
+    out->expected_value   = c->expected;
+    out->lock_value       = c->lock_enable;
+    out->armed            = c->armed;
+}
+
+BOOL hwbp_check_dr7_intact(void* h) {
+    (void)h;
+    return TRUE;
+}
+
+/* ---------------- 内存分配与读写 ---------------- */
+void* hwbp_alloc(uint64_t len) {
+    if (len == 0) return NULL;
+    return malloc((size_t)len);
+}
+void hwbp_free(void* p) {
+    if (!p) return;
+    free(p);
+}
+
+void hwbp_write_byte(void* p, uint8_t v) {
+    if (p) *(volatile uint8_t*)p = v;
+}
+uint8_t hwbp_read_byte(void* p) {
+    return p ? *(volatile uint8_t*)p : 0;
+}
