@@ -41,7 +41,8 @@ jobs:
             -I"${JAVA_HOME_WIN}/include/win32" \
             -Inative/common -Inative/windows \
             -o build/native/x86_64/jni_op.dll \
-            native/common/jni_op.c native/windows/hw_bp_win.c native/windows/hw_bp_win.S \
+            native/common/jni_op.c native/common/hw_bp_log.c \
+            native/windows/hw_bp_win.c native/windows/hw_bp_win.S \
             -shared
 
       - name: Build Java classes
@@ -95,13 +96,13 @@ jobs:
 
       - name: Build Java classes
         run: |
-          mkdir -p build/classes/native/x86_64
+          mkdir -p build/classes/native
           "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
             src/main/java/com/hwbp/NativeLoader.java \
             src/main/java/com/hwbp/HwbpLibrary.java \
             src/main/java/com/hwbp/jni/HwbpNative.java \
             Test.java
-          cp build/native/x86_64/libjni_op.so build/classes/native/x86_64/
+          cp -r build/native/. build/classes/native/
 
       - name: Create platform jar (Linux)
         run: |
@@ -136,13 +137,13 @@ jobs:
 
       - name: Build Java classes
         run: |
-          mkdir -p build/classes/native/x86_64
+          mkdir -p build/classes/native
           "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
             src/main/java/com/hwbp/NativeLoader.java \
             src/main/java/com/hwbp/HwbpLibrary.java \
             src/main/java/com/hwbp/jni/HwbpNative.java \
             Test.java
-          cp build/native/x86_64/libjni_op.dylib build/classes/native/x86_64/
+          cp -r build/native/. build/classes/native/
 
       - name: Create platform jar (macOS)
         run: |
@@ -192,13 +193,13 @@ jobs:
 
       - name: Build Java classes
         run: |
-          mkdir -p build/classes/native/aarch64
+          mkdir -p build/classes/native
           "$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/classes \
             src/main/java/com/hwbp/NativeLoader.java \
             src/main/java/com/hwbp/HwbpLibrary.java \
             src/main/java/com/hwbp/jni/HwbpNative.java \
             Test.java
-          cp build/native/aarch64/libjni_op.so build/classes/native/aarch64/
+          cp -r build/native/. build/classes/native/
 
       - name: Create platform jar (Android)
         run: |
@@ -264,7 +265,7 @@ jobs:
         run: |
           mkdir -p build/libs
           "$JAVA_HOME/bin/jar" cf build/libs/hwbp-library-1.0.0-fat.jar \
-            -C build/classes . -C build/classes/native .
+            -C build/classes .
           echo "--- fat jar contents ---"
           unzip -l build/libs/hwbp-library-1.0.0-fat.jar | grep native
 

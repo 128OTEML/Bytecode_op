@@ -50,6 +50,11 @@ typedef struct {
 static __thread HWBP_Ctx* t_ctx = NULL;
 static __thread int       t_in_handler = 0;
 
+static struct sigaction old_sa_segv;
+static struct sigaction old_sa_bus;
+static struct sigaction our_sa;
+static int              handlers_installed = 0;
+
 static unsigned long self_tid(void) {
     return (unsigned long)syscall(__NR_gettid);
 }
@@ -84,7 +89,16 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
     uintptr_t fault = (uintptr_t)si->si_addr;
     uintptr_t start = (uintptr_t)c->target;
     uintptr_t end   = start + c->target_len;
-    if (fault < start || fault >= end) return;
+    if (fault < start || fault >= end) {
+        if (handlers_installed) {
+            if (sig == SIGSEGV) sigaction(SIGSEGV, &old_sa_segv, NULL);
+            else                sigaction(SIGBUS,  &old_sa_bus,  NULL);
+            raise(sig);
+            sigaction(sig, &our_sa, NULL);
+        }
+        t_in_handler = 0;
+        return;
+    }
 
     t_in_handler = 1;
 
@@ -117,23 +131,20 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
 }
 
 static void install_fault_handler(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = sig_fault_handler;
-    sa.sa_flags = SA_SIGINFO | SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS,  &sa, NULL);
+    memset(&our_sa, 0, sizeof(our_sa));
+    our_sa.sa_sigaction = sig_fault_handler;
+    our_sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&our_sa.sa_mask);
+    sigaction(SIGSEGV, &our_sa, &old_sa_segv);
+    sigaction(SIGBUS,  &our_sa, &old_sa_bus);
+    handlers_installed = 1;
 }
 
 static void remove_fault_handler(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = SIG_DFL;
-    sa.sa_flags = 0;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, NULL);
-    sigaction(SIGBUS,  &sa, NULL);
+    if (!handlers_installed) return;
+    sigaction(SIGSEGV, &old_sa_segv, NULL);
+    sigaction(SIGBUS,  &old_sa_bus,  NULL);
+    handlers_installed = 0;
 }
 
 /* ---------------- 生命周期 ---------------- */
