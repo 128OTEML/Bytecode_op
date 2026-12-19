@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="hwbp-library-1.0.0-fat">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/hwbp-library-1.0.0-fat.jar!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

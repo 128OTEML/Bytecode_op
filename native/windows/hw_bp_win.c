@@ -5,8 +5,6 @@
 #include <stdio.h>
 
 #if defined(_WIN32)
-
-/* ---------------- 每实例状态 ---------------- */
 typedef struct {
     volatile LONG   write_hits;
     volatile LONG   revert_hits;
@@ -25,7 +23,6 @@ typedef struct {
     PVOID           veh;
 } HWBP_Ctx;
 
-/* VEH 是进程级注册、线程级触发；把当前实例挂到 TLS 供回调取用 */
 static __thread HWBP_Ctx* t_ctx = NULL;
 static __thread int       t_in_veh = 0;
 
@@ -33,7 +30,6 @@ static __thread int       t_in_veh = 0;
 #define DR7_KEY_MASK   ((1ULL << 0) | (3ULL << 16))
 #define DR7_KEY_VALUE  ((1ULL << 0) | (1ULL << 16))
 
-/* ---------------- VEH ---------------- */
 LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep) {
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP)
         return EXCEPTION_CONTINUE_SEARCH;
@@ -56,7 +52,6 @@ LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep) {
     c->last_dr6        = (ULONG64)ctx->Dr6;
     InterlockedIncrement(&c->write_hits);
 
-    /* 首次命中校验 asm stub */
     {
         static LONG checked = 0;
         if (InterlockedCompareExchange(&checked, 1, 0) == 0) {
@@ -89,7 +84,6 @@ LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
-/* ---------------- 生命周期 ---------------- */
 void* hwbp_create(void) {
     return calloc(1, sizeof(HWBP_Ctx));
 }
@@ -194,8 +188,6 @@ BOOL hwbp_check_dr7_intact(void* h) {
     if (ctx.Dr0 != (DWORD64)(ULONG_PTR)c->target) return FALSE;
     return TRUE;
 }
-
-/* ---------------- 内存分配与读写（供 Java 使用，规避 Unsafe） ---------------- */
 void* hwbp_alloc(uint64_t len) {
     if (len == 0) return NULL;
     return VirtualAlloc(NULL, (SIZE_T)len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);

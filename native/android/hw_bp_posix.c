@@ -12,21 +12,6 @@
 #include <stdio.h>
 #include <errno.h>
 
-/* ---------------- Android 原生实现 ----------------
- *
- * 同 Linux，采用 mprotect 页保护 + SIGSEGV/SIGBUS 信号处理器。
- * 线程 ID 用 gettid()，ucontext 寄存器在 x86_64 上用 gregs[REG_RIP]，
- * arm64 上用 pc。适用于 Android NDK 构建。
- *
- * 修复要点与 Linux 版一致：
- *   1. hwbp_alloc 改页对齐独立 mmap，杜绝 malloc 共享页误伤。
- *   2. chain_to_old_handler 遇到 SIG_DFL/SIG_IGN 时 raise 而非空返回。
- *   3. remove_fault_handler 仅还原仍属于自己的处理器。
- *   4. x86_64 用 TF 单步恢复逐次命中；aarch64 无用户态 TF，
- *      退化为"命中一次后放开"，功能上如实反映。
- */
-
-/* Bionic 在未定义 __USE_GNU 时可能不暴露 REG_RIP/REG_RSP/REG_EFL，做 fallback */
 #ifndef REG_RIP
 #  if defined(__x86_64__)
 #    define REG_RIP 16

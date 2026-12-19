@@ -35,15 +35,11 @@ typedef struct {
     BYTE    lock_value;
     BYTE    armed;
 } HWBP_State;
-
-/* 日志回调：level 0=info 1=warn 2=error；msg 为 UTF-8 */
 typedef void (*HWBP_LogFn)(int level, const char* msg);
 void hwbp_set_logger(HWBP_LogFn fn);
 
-/* 可变参数日志，供各平台后端调用 */
 void hwbp_logf(int level, const char* fmt, ...);
 
-/* ---- 句柄式 API ---- */
 void* hwbp_create(void);
 void  hwbp_destroy(void* h);
 
@@ -55,11 +51,9 @@ void  hwbp_set_expected(void* h, uint8_t expected, int enable_lock);
 void  hwbp_get_state(void* h, HWBP_State* out);
 BOOL  hwbp_check_dr7_intact(void* h);
 
-/* 由 native 侧分配/释放目标内存，Java 不碰 Unsafe */
 void* hwbp_alloc(uint64_t len);
 void  hwbp_free(void* p);
 
-/* 由 native 侧读写目标内存（触发/观察硬件断点），Java 不碰 Unsafe */
 void     hwbp_write_byte(void* p, uint8_t v);
 uint8_t  hwbp_read_byte(void* p);
 

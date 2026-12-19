@@ -12,19 +12,6 @@
 #include <stdio.h>
 #include <errno.h>
 
-/* ---------------- macOS 原生实现 ----------------
- *
- * 同 Linux，采用 mprotect 页保护 + SIGSEGV/SIGBUS 信号处理器。
- * 线程 ID 使用 pthread_threadid_np（mach），ucontext 寄存器通过
- * uc_mcontext->__ss 访问（x86_64）。
- *
- * 修复要点与 Linux 版一致：
- *   1. hwbp_alloc 改页对齐独立 mmap，杜绝 malloc 共享页误伤。
- *   2. chain_to_old_handler 遇 SIG_DFL/SIG_IGN 时 raise 而非空返回。
- *   3. remove_fault_handler 仅还原仍属于自己的处理器。
- *   4. x86_64 用 __ss.__rflags 的 TF 位恢复逐次命中。
- */
-
 typedef struct {
     volatile long           write_hits;
     volatile long           revert_hits;

@@ -12,27 +12,6 @@
 #include <stdio.h>
 #include <errno.h>
 
-/* ---------------- Linux 原生实现 ----------------
- *
- * x86 的 DR7 调试寄存器只能在特权级 0 访问，用户态不能直接读写。
- * Windows 靠 SetThreadContext / VEH 由内核代管；Linux 用户态没有
- * 等价的硬件断点 API。此处采用 mprotect 页保护 + SIGSEGV/SIGBUS
- * 信号处理器实现等价语义（参考 frida-gum GumMemoryAccessMonitor）。
- *
- * 修复要点：
- *   1. hwbp_alloc 改为页对齐独立 mmap（元数据页 + 数据页），避免
- *      malloc 小块与线程栈 / glibc heap / 信号帧共享 4KB 页——整页
- *      mprotect(PROT_READ) 会误伤同页其它写操作导致崩溃。
- *   2. chain_to_old_handler 遇到 SIG_DFL/SIG_IGN 时不再"空返回"，
- *      而是 signal(SIG_DFL)+raise(sig) 让内核按默认动作处理，杜绝
- *      写指令反复触发 SIGSEGV 的死循环。
- *   3. sig_fault_handler 严格成对使用 t_in_handler，命中后放开整页
- *      让写指令落地，再（可选）用 TF 单步重新上锁，保留逐次命中能力。
- *   4. remove_fault_handler 仅还原"当前处理器仍是自己"时的旧处理器，
- *      避免覆盖 JVM 之后安装的处理器。
- */
-
-/* glibc 在未开启 _GNU_SOURCE 时可能不暴露 REG_RIP/REG_RSP/REG_EFL，这里做 fallback */
 #ifndef REG_RIP
 #  if defined(__x86_64__)
 #    define REG_RIP 16
@@ -67,7 +46,6 @@ typedef struct {
     size_t          page_size;
 } HWBP_Ctx;
 
-/* 分配元数据：位于 mmap 映射的首个整页，用户指针指向其后一页 */
 #define HWBP_META_MAGIC 0x48574250u
 typedef struct {
     uint32_t magic;
@@ -78,8 +56,6 @@ typedef struct {
 static __thread HWBP_Ctx* t_ctx = NULL;
 static __thread int       t_in_handler = 0;
 
-/* 保存 JVM 原有的信号处理器，非本库地址的段错误须链式交给旧处理器，
-   避免 sigaction 覆盖 JVM 自身的 SIGSEGV/SIGBUS 处理器导致崩溃。 */
 static struct sigaction old_sa_segv;
 static struct sigaction old_sa_bus;
 static struct sigaction old_sa_trap;
@@ -111,10 +87,6 @@ static unsigned long long uc_rsp(const void* uc) {
 #endif
 }
 
-/* 把非本库的信号链式转给 JVM（或之前）的旧处理器。
- * 关键修复：若旧处理器是 SIG_DFL/SIG_IGN，不能"空返回"——否则写指令
- * 会再次触发同一信号，形成 SIGSEGV -> handler -> return -> SIGSEGV 死循环。
- * 必须恢复默认动作并重新 raise，让内核终止/转储，或 _exit 兜底。 */
 static void chain_to_old_handler(int sig, siginfo_t* si, void* uc) {
     struct sigaction* old = NULL;
     if (sig == SIGSEGV)      old = &old_sa_segv;
@@ -134,8 +106,6 @@ static void chain_to_old_handler(int sig, siginfo_t* si, void* uc) {
         }
     }
 
-    /* 无可链的旧处理器，或旧处理器是 SIG_DFL/SIG_IGN：
-     * 恢复默认动作并重新投递，避免死循环。 */
     signal(sig, SIG_DFL);
     raise(sig);
     _exit(128 + sig);
@@ -174,11 +144,9 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
               (unsigned long long)c->last_writer_rip,
               c->last_writer_tid);
 
-    /* 先放开整页，让当前写指令能落地 */
     if (c->page_base && c->page_size)
         mprotect(c->page_base, c->page_size, PROT_READ | PROT_WRITE);
 
-    /* 锁定回写：在页可写状态下把值改回 expected */
     if (c->lock_enable && c->last_value_seen != c->expected) {
         __sync_add_and_fetch(&c->revert_hits, 1);
         *(volatile unsigned char*)c->target = c->expected;
@@ -186,16 +154,11 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
     }
 
 #if defined(__x86_64__)
-    /* 逐次命中增强：设置 TF 让 CPU 单步执行本次写指令，
-     * 随后在 SIGTRAP 处理器里重新 mprotect(PROT_READ)。
-     * aarch64 无用户态 TF，退化为"命中一次后放开"。 */
     {
         ucontext_t* ctx = (ucontext_t*)uc;
         ctx->uc_mcontext.gregs[REG_EFL] |= 0x100ULL;
     }
 #else
-    /* aarch64 / 其它架构：无 TF，页保持可写，仅命中一次。
-     * 若需逐次命中，须改用 perf_event_open 或 ptrace 单步。 */
 #endif
 
     t_in_handler = 0;
@@ -215,7 +178,6 @@ static void sig_trap_handler(int sig, siginfo_t* si, void* uc) {
     ucontext_t* ctx = (ucontext_t*)uc;
     ctx->uc_mcontext.gregs[REG_EFL] &= ~0x100ULL;  /* 清 TF */
 
-    /* 单步结束，重新上锁以捕获下一次写 */
     if (c->page_base && c->page_size)
         mprotect(c->page_base, c->page_size, PROT_READ);
 }
@@ -243,7 +205,6 @@ static void install_fault_handler(void) {
 static void remove_fault_handler(void) {
     if (!handlers_installed) return;
     struct sigaction cur;
-    /* 仅当当前处理器仍是自己时才还原，避免覆盖 JVM/其它库之后安装的 */
     if (sigaction(SIGSEGV, NULL, &cur) == 0 && cur.sa_sigaction == sig_fault_handler)
         sigaction(SIGSEGV, &old_sa_segv, NULL);
     if (sigaction(SIGBUS, NULL, &cur) == 0 && cur.sa_sigaction == sig_fault_handler)
@@ -255,7 +216,6 @@ static void remove_fault_handler(void) {
     handlers_installed = 0;
 }
 
-/* ---------------- 生命周期 ---------------- */
 void* hwbp_create(void) {
     return calloc(1, sizeof(HWBP_Ctx));
 }
@@ -332,15 +292,12 @@ BOOL hwbp_check_dr7_intact(void* h) {
     return TRUE;
 }
 
-/* ---------------- 内存分配与读写 ----------------
- * 页对齐独立 mmap：首个整页存元数据，用户指针指向其后一页。
- * 保证目标页与栈/heap/信号帧绝无共享，mprotect 整页只读不会误伤。 */
 void* hwbp_alloc(uint64_t len) {
     if (len == 0) return NULL;
     size_t ps  = (size_t)sysconf(_SC_PAGESIZE);
     size_t sz  = (size_t)len;
-    size_t dat = ((sz + ps - 1) / ps) * ps;   /* 数据区整页数 */
-    size_t tot = ps + dat;                    /* 元数据页 + 数据页 */
+    size_t dat = ((sz + ps - 1) / ps) * ps;
+    size_t tot = ps + dat;
     void*  base = mmap(NULL, tot, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED) return NULL;
@@ -348,7 +305,7 @@ void* hwbp_alloc(uint64_t len) {
     m->magic     = HWBP_META_MAGIC;
     m->pad       = 0;
     m->total_len = (uint64_t)tot;
-    return (uint8_t*)base + ps;               /* 用户指针指向数据页起点 */
+    return (uint8_t*)base + ps;
 }
 
 void hwbp_free(void* p) {

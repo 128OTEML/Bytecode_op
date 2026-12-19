@@ -11,8 +11,6 @@ static void jni_log_bridge(int level, const char* msg) {
     fputc('\n', stderr);
 }
 
-/* 平台标识（与 Java Platform 枚举对应）：
- * 1 = WINDOWS_FULL, 2 = LINUX_FULL, 3 = MACOS_FULL, 4 = ANDROID_FULL, 0 = STUB_UNSUPPORTED */
 JNIEXPORT jint JNICALL
 JNI_FN(nPlatform)(JNIEnv* env, jclass c) {
     (void)env; (void)c;

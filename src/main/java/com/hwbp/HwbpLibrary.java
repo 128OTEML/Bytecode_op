@@ -1,11 +1,8 @@
 package com.hwbp;
-
 import com.hwbp.jni.HwbpNative;
 import java.util.concurrent.atomic.AtomicLong;
-
 public final class HwbpLibrary implements AutoCloseable {
     public enum Platform { WINDOWS_FULL, LINUX_FULL, MACOS_FULL, ANDROID_FULL, STUB_UNSUPPORTED }
-
     private static final Platform PLATFORM;
     static {
         try { NativeLoader.load(); } catch (Throwable ignore) {}
@@ -22,16 +19,12 @@ public final class HwbpLibrary implements AutoCloseable {
         }
         PLATFORM = p;
     }
-
     public static Platform platform() { return PLATFORM; }
-    /** 只要本平台有原生实现（Windows/Linux/macOS/Android），即视为受支持 */
     public static boolean isSupported() { return PLATFORM != Platform.STUB_UNSUPPORTED; }
-
     private final long h;
     private final AtomicLong veh = new AtomicLong(0);
     private long target;
     private boolean closed;
-
     public HwbpLibrary() {
         if (PLATFORM == Platform.STUB_UNSUPPORTED)
             throw new UnsupportedOperationException(
@@ -39,8 +32,6 @@ public final class HwbpLibrary implements AutoCloseable {
                     + System.getProperty("os.name") + "/" + System.getProperty("os.arch"));
         this.h = HwbpNative.nCreate();
     }
-
-    /** 分配目标内存并武装（库内部管理内存，用户不碰 Unsafe） */
     public long armAlloc(long len) {
         ensureOpen();
         long p = HwbpNative.nAlloc(len);
@@ -55,24 +46,18 @@ public final class HwbpLibrary implements AutoCloseable {
         }
         return p;
     }
-
     public void setExpected(byte expected, boolean lock) {
         ensureOpen();
         HwbpNative.nSetExpected(h, expected, lock);
     }
-
-    /** 写目标字节（会触发硬件断点） */
     public void writeByte(long addr, byte v) {
         ensureOpen();
         HwbpNative.nWriteByte(addr, v);
     }
-
-    /** 读目标字节 */
     public byte readByte(long addr) {
         ensureOpen();
         return HwbpNative.nReadByte(addr);
     }
-
     public int writeHits()  { ensureOpen(); return HwbpNative.nGetWriteHits(h); }
     public int revertHits() { ensureOpen(); return HwbpNative.nGetRevertHits(h); }
     public long writerRip() { ensureOpen(); return HwbpNative.nGetWriterRip(h); }
@@ -82,7 +67,6 @@ public final class HwbpLibrary implements AutoCloseable {
     public int  lastValueSeen() { ensureOpen(); return HwbpNative.nGetLastValueSeen(h); }
     public boolean dr7Intact()  { ensureOpen(); return HwbpNative.nCheckDr7Intact(h); }
     public void dumpState()     { ensureOpen(); HwbpNative.nDumpState(h); }
-
     @Override
     public synchronized void close() {
         if (closed) return;
@@ -95,7 +79,6 @@ public final class HwbpLibrary implements AutoCloseable {
         if (target != 0) { HwbpNative.nFree(target); target = 0; }
         HwbpNative.nDestroy(h);
     }
-
     private void ensureOpen() {
         if (closed) throw new IllegalStateException("already closed");
     }
