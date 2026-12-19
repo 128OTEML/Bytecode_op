@@ -1,53 +1,30 @@
-CC := clang
-JAVA_HOME ?= /usr/lib/jvm/default-java
+# Makefile.unix — Linux / macOS / Android 通用构建
+CLANG   ?= clang
+CC      ?= $(CLANG)
+CFLAGS  ?= -O2 -Wall -Wextra -fPIC -D_GNU_SOURCE
+JAVA_HOME ?= $(shell dirname $$(dirname $$(readlink -f $$(which javac) 2>/dev/null || which javac)))
+JDK_INC := -I"$(JAVA_HOME)/include" -I"$(JAVA_HOME)/include/linux" -I"$(JAVA_HOME)/include/darwin"
 
 UNAME_S := $(shell uname -s)
-UNAME_M := $(shell uname -m | tr 'A-Z' 'a-z')
 ifeq ($(UNAME_S),Darwin)
-  INCDIR := darwin
-  EXT    := dylib
-  LDFLAGS := -dynamiclib
-  PLAT_SRC := native/macos/hw_bp_posix.c
+  PLATFORM_SRC := native/macos/hw_bp_posix.c
+  OUT_LIB      := build/native/x86_64/libjni_op.dylib
 else
-  INCDIR := linux
-  EXT    := so
-  LDFLAGS := -shared -fPIC
-  PLAT_SRC := native/linux/hw_bp_posix.c
+  PLATFORM_SRC := native/linux/hw_bp_posix.c
+  OUT_LIB      := build/native/x86_64/libjni_op.so
 endif
 
-# 按架构分目录，便于 NativeLoader 按 os.arch 加载对应 native 库
-ifeq ($(UNAME_M),x86_64)
-  ARCH_DIR := x86_64
-else ifeq ($(filter aarch64 arm64,$(UNAME_M)),)
-  ARCH_DIR := x86
-else
-  ARCH_DIR := aarch64
-endif
+COMMON_SRC := native/common/jni_op.c native/common/hw_bp_log.c
 
-CFLAGS := -O2 -Wall -Wextra -fPIC \
-          -I"$(JAVA_HOME)/include" \
-          -I"$(JAVA_HOME)/include/$(INCDIR)" \
-          -Inative/common
+.PHONY: all native clean
 
-NATIVE_DIR := build/native/$(ARCH_DIR)
-TARGET_JAR := build/libs/hwbp-library-1.0.0.jar
-
-# 各平台原生实现 + 共享 JNI 桥 + 共享日志
-LIB_SRCS := native/common/jni_op.c native/common/hw_bp_log.c $(PLAT_SRC)
-
-.PHONY: all native jar clean
-
-all: native jar
+all: native
 
 native:
-	@mkdir -p $(NATIVE_DIR)
-	$(CC) $(CFLAGS) -o $(NATIVE_DIR)/libjni_op.$(EXT) \
-	      $(LIB_SRCS) $(LDFLAGS)
-
-jar: native
-	@mkdir -p build/libs
-	"$(JAVA_HOME)/bin/javac" -d build/classes $(shell find src/main/java -name '*.java')
-	jar cf $(TARGET_JAR) -C build/classes . -C build/native .
+	mkdir -p build/native/x86_64
+	$(CC) $(CFLAGS) $(JDK_INC) -Inative/common \
+	  -o $(OUT_LIB) \
+	  $(COMMON_SRC) $(PLATFORM_SRC) -shared
 
 clean:
 	rm -rf build

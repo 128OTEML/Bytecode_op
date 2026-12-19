@@ -32,7 +32,7 @@
  *      避免覆盖 JVM 之后安装的处理器。
  */
 
-/* glibc 在未开启 _GNU_SOURCE 时可能不暴露 REG_RIP/REG_RSP，这里做 fallback */
+/* glibc 在未开启 _GNU_SOURCE 时可能不暴露 REG_RIP/REG_RSP/REG_EFL，这里做 fallback */
 #ifndef REG_RIP
 #  if defined(__x86_64__)
 #    define REG_RIP 16
@@ -40,6 +40,12 @@
 #  elif defined(__aarch64__)
 #    define REG_RIP 0   /* aarch64 不走 gregs 路径，此处仅防编译报错 */
 #    define REG_RSP 0
+#  endif
+#endif
+
+#ifndef REG_EFL
+#  if defined(__x86_64__)
+#    define REG_EFL 17  /* glibc x86_64: REG_EFL 在 enum 中排第 17 位 */
 #  endif
 #endif
 
@@ -182,7 +188,7 @@ static void sig_fault_handler(int sig, siginfo_t* si, void* uc) {
 #if defined(__x86_64__)
     /* 逐次命中增强：设置 TF 让 CPU 单步执行本次写指令，
      * 随后在 SIGTRAP 处理器里重新 mprotect(PROT_READ)。
-     * aarch64 无用户态 TF，退化为"命中一次后放开"，见下方说明。 */
+     * aarch64 无用户态 TF，退化为"命中一次后放开"。 */
     {
         ucontext_t* ctx = (ucontext_t*)uc;
         ctx->uc_mcontext.gregs[REG_EFL] |= 0x100ULL;

@@ -26,6 +26,7 @@
  *      退化为"命中一次后放开"，功能上如实反映。
  */
 
+/* Bionic 在未定义 __USE_GNU 时可能不暴露 REG_RIP/REG_RSP/REG_EFL，做 fallback */
 #ifndef REG_RIP
 #  if defined(__x86_64__)
 #    define REG_RIP 16
@@ -33,6 +34,12 @@
 #  elif defined(__aarch64__)
 #    define REG_RIP 0
 #    define REG_RSP 0
+#  endif
+#endif
+
+#ifndef REG_EFL
+#  if defined(__x86_64__)
+#    define REG_EFL 17
 #  endif
 #endif
 
